@@ -764,9 +764,8 @@ def caddy_text(config, countries):
         -Server
     }}
 """
-    return ("{\n    auto_https off\n    admin " + CADDY_ADMIN + "\n    skip_install_trust\n}\n\n"
-            # Raw TCP exposure: Caddy terminates TLS with the self-signed certificate.
-            ":{$PORT:8080} {\n    tls " + str(TLS_CERT) + " " + str(TLS_KEY) + "\n" + body + "}\n")
+    return ("{\n    auto_https off\n    admin " + CADDY_ADMIN + "\n}\n\n"
+            ":{$PORT:8080} {\n" + body + "}\n")
 
 
 def sync_caddy(config, countries):
@@ -1639,9 +1638,8 @@ def subscription_with_sg(config):
 
 def vless_link(cc, config, suffix=""):
     q = {"encryption": "none", "type": "ws", "path": f"/ws/{cc.lower()}{suffix}"}
-    # Caddy serves TLS with a self-signed certificate on the raw TCP port.
-    q.update({"security": "tls", "sni": config["public_host"], "host": config["public_host"],
-              "allowInsecure": "1"})
+    if config["public_scheme"] == "https":
+        q.update({"security": "tls", "sni": config["public_host"], "host": config["public_host"]})
     return (f"vless://{config['uuid']}@{config['public_host']}:{config['public_port']}?"
             + urllib.parse.urlencode(q, safe="/") + "#" + urllib.parse.quote(node_name(cc, suffix)))
 
@@ -1682,7 +1680,8 @@ def clash_yaml(config):
         lines += [f"  - name: {json.dumps(name, ensure_ascii=False)}", "    type: vless",
                   f"    server: {config['public_host']}", f"    port: {config['public_port']}",
                   f"    uuid: {config['uuid']}", "    udp: true",
-                  "    tls: true", "    skip-cert-verify: true",
+                  f"    tls: {'true' if config['public_scheme'] == 'https' else 'false'}",
+                  f"    servername: {config['public_host']}",
                   "    network: ws", "    ws-opts:", f"      path: /ws/{cc.lower()}{suffix}"]
         if True:  # always TLS now
             lines += ["      headers:", f"        Host: {config['public_host']}"]
