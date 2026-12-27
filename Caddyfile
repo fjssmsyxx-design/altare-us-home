@@ -1,0 +1,42 @@
+{
+	auto_https off
+	admin 127.0.0.1:2019
+}
+
+:{$PORT:8080} {
+	@ws_us path /ws/us /ws/us/*
+	handle @ws_us {
+		reverse_proxy 127.0.0.1:21000
+	}
+	@ws_us2 path /ws/us2 /ws/us2/*
+	handle @ws_us2 {
+		reverse_proxy 127.0.0.1:24000
+	}
+	@ws_us3 path /ws/us3 /ws/us3/*
+	handle @ws_us3 {
+		reverse_proxy 127.0.0.1:24001
+	}
+	@ws_us4 path /ws/us4 /ws/us4/*
+	handle @ws_us4 {
+		reverse_proxy 127.0.0.1:24002
+	}
+	@ws_us5 path /ws/us5 /ws/us5/*
+	handle @ws_us5 {
+		reverse_proxy 127.0.0.1:24003
+	}
+	@ws_us6 path /ws/us6 /ws/us6/*
+	handle @ws_us6 {
+		reverse_proxy 127.0.0.1:24004
+	}
+	handle /health {
+		respond "ok" 200
+	}
+	handle {
+		reverse_proxy 127.0.0.1:8081
+	}
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		-Server
+	}
+}
