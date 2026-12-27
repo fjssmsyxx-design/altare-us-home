@@ -49,6 +49,9 @@ CORE_HOST = "127.0.0.1"
 CADDY_ADMIN = "127.0.0.1:2019"
 MIHOMO_BIN = os.environ.get("MIHOMO_BIN", "/app/mihomo")
 WEB_PORT = 8081  # manager HTTP server, only reached through Caddy
+SG_PORT = int(os.environ.get("SG_PORT") or "25000")
+TLS_CERT = Path(os.environ.get("DATA_DIR", "/tmp/jiakuanyun")) / "tls" / "cert.pem"
+TLS_KEY = Path(os.environ.get("DATA_DIR", "/tmp/jiakuanyun")) / "tls" / "key.pem"
 COUNTRY_NAMES = {
     "JP": "日本", "KR": "韩国", "US": "美国", "TW": "台湾", "HK": "香港",
     "SG": "新加坡", "TH": "泰国", "VN": "越南", "CA": "加拿大", "GB": "英国",
@@ -730,6 +733,9 @@ def caddy_text(config, countries):
     """
     routes = []
     for idx, cc in enumerate(countries):
+        if cc.upper() == "SG":
+            # /ws/sg is served by the Singapore SSTP gateway, not by Mihomo.
+            continue
         routes.append(f"""    @ws_{cc.lower()} path /ws/{cc.lower()} /ws/{cc.lower()}/*
     handle @ws_{cc.lower()} {{
         reverse_proxy 127.0.0.1:{21000 + idx}
@@ -738,6 +744,12 @@ def caddy_text(config, countries):
             routes.append(f"""    @ws_{cc.lower()}{k} path /ws/{cc.lower()}{k} /ws/{cc.lower()}{k}/*
     handle @ws_{cc.lower()}{k} {{
         reverse_proxy 127.0.0.1:{24000 + idx * 8 + (k - 2)}
+    }}""")
+    # Singapore residential exit: userspace SSTP gateway on 127.0.0.1:SG_PORT.
+    # The gateway itself refuses traffic unless the exit is verified SG residential.
+    routes.append(f"""    @ws_sg path /ws/sg /ws/sg/*
+    handle @ws_sg {{
+        reverse_proxy 127.0.0.1:{SG_PORT}
     }}""")
     body = "\n".join(routes) + f"""
     handle /health {{
@@ -752,8 +764,9 @@ def caddy_text(config, countries):
         -Server
     }}
 """
-    return ("{\n    auto_https off\n    admin " + CADDY_ADMIN + "\n}\n\n"
-            ":{$PORT:8080} {\n" + body + "}\n")
+    return ("{\n    auto_https off\n    admin " + CADDY_ADMIN + "\n    skip_install_trust\n}\n\n"
+            # Raw TCP exposure: Caddy terminates TLS with the self-signed certificate.
+            ":{$PORT:8080} {\n    tls " + str(TLS_CERT) + " " + str(TLS_KEY) + "\n" + body + "}\n")
 
 
 def sync_caddy(config, countries):
@@ -1602,12 +1615,33 @@ def live_subscription_nodes(config):
     return apply(alive)
 
 
+def sg_exit_verified():
+    """True only if the local Singapore gateway currently reports a verified
+    Singapore exit (expected Singtel relay IP, country SG, hosting false,
+    Singtel ISP; IPPure isResidential is reported but not required)."""
+    if (os.environ.get("SG_EXIT_ENABLED") or "1").strip() == "0":
+        return False
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{SG_PORT}/status", timeout=4) as r:
+            st = json.loads(r.read().decode("utf-8", "replace"))
+    except Exception:
+        return False
+    return bool(st.get("exit_verified") is True and st.get("exit_country") == "SG"
+                and st.get("exit_hosting") is False and st.get("exit_singtel") is True)
+
+
+def subscription_with_sg(config):
+    nodes = list(live_subscription_nodes(config))
+    if sg_exit_verified() and ("SG", "") not in nodes:
+        nodes.append(("SG", ""))
+    return nodes
+
+
 def vless_link(cc, config, suffix=""):
     q = {"encryption": "none", "type": "ws", "path": f"/ws/{cc.lower()}{suffix}"}
-    if config["public_scheme"] == "https":
-        q.update({"security": "tls", "sni": config["public_host"], "host": config["public_host"]})
-    else:
-        q["security"] = "none"
+    # Caddy serves TLS with a self-signed certificate on the raw TCP port.
+    q.update({"security": "tls", "sni": config["public_host"], "host": config["public_host"],
+              "allowInsecure": "1"})
     return (f"vless://{config['uuid']}@{config['public_host']}:{config['public_port']}?"
             + urllib.parse.urlencode(q, safe="/") + "#" + urllib.parse.quote(node_name(cc, suffix)))
 
@@ -1643,14 +1677,14 @@ def cf_vless_link(config, node):
 def clash_yaml(config):
     lines = ["mixed-port: 7890", "allow-lan: false", "mode: rule", "proxies:"]
     names = []
-    for cc, suffix in live_subscription_nodes(config):
+    for cc, suffix in subscription_with_sg(config):
         name = node_name(cc, suffix); names.append(name)
         lines += [f"  - name: {json.dumps(name, ensure_ascii=False)}", "    type: vless",
                   f"    server: {config['public_host']}", f"    port: {config['public_port']}",
                   f"    uuid: {config['uuid']}", "    udp: true",
-                  f"    tls: {'true' if config['public_scheme'] == 'https' else 'false'}",
+                  "    tls: true", "    skip-cert-verify: true",
                   "    network: ws", "    ws-opts:", f"      path: /ws/{cc.lower()}{suffix}"]
-        if config["public_scheme"] == "https":
+        if True:  # always TLS now
             lines += ["      headers:", f"        Host: {config['public_host']}"]
     node = cf_node(config)
     if node:
@@ -1924,7 +1958,7 @@ class Handler(BaseHTTPRequestHandler):
                                   content_type="application/json")
         if path == "/sub/" + config["sub_token"]:
             links = [vless_link(cc, config, suffix)
-                     for cc, suffix in live_subscription_nodes(config)]
+                     for cc, suffix in subscription_with_sg(config)]
             node = cf_node(config)
             if node:
                 links.append(cf_vless_link(config, node))
@@ -2037,7 +2071,7 @@ def bootstrap_config_from_env():
         "public_host": public_host,
         # DockerFleet/Cloudflare terminate TLS: clients use wss on 443.
         "public_scheme": "https",
-        "public_port": 443,
+        "public_port": _as_int(os.environ.get("PUBLIC_PORT"), 443, 1, 65535),
         "countries": countries,
         "per_country": _as_int(os.environ.get("PER_COUNTRY"), 3, 1, 6),
         "candidates_per_country": _as_int(os.environ.get("CANDIDATES_PER_COUNTRY"), 4, 1, 9),
@@ -2058,6 +2092,23 @@ def main():
         # A valid placeholder lets Mihomo start before the first refresh finishes.
         doc, _ = build_mihomo({}, config, stage="active")
         save_json(MIHOMO_PATH, doc)
+    else:
+        # DATA_DIR can survive a container restart, but bootstrap writes a new
+        # controller secret on every start. Align the saved mihomo.yaml (and the
+        # socks verify listeners' password) with it before Mihomo starts,
+        # otherwise every controller reload is rejected with HTTP 401.
+        try:
+            doc = load_json(MIHOMO_PATH, None)
+            if isinstance(doc, dict) and doc.get("secret") != config["controller_secret"]:
+                doc["secret"] = config["controller_secret"]
+                for lst in doc.get("listeners") or []:
+                    for user in lst.get("users") or []:
+                        if user.get("username") == "verify":
+                            user["password"] = config["controller_secret"]
+                save_json(MIHOMO_PATH, doc)
+                print("note: aligned saved mihomo.yaml with the new controller secret", flush=True)
+        except Exception as e:
+            print("mihomo.yaml secret alignment failed:", e, flush=True)
     try:
         state = load_json(STATE_PATH, {})
         sync_caddy(cfg(), effective_countries(cfg(), state))

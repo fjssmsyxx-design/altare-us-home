@@ -1,9 +1,14 @@
 {
 	auto_https off
 	admin 127.0.0.1:2019
+	# Keep the generated certificate; do not try to manage certificates itself.
+	skip_install_trust
 }
 
+# The platform exposes this port as raw TCP (no HTTPS in front), so Caddy
+# terminates TLS itself with a self-signed certificate generated at start.
 :{$PORT:8080} {
+	tls {$DATA_DIR:/tmp/jiakuanyun}/tls/cert.pem {$DATA_DIR:/tmp/jiakuanyun}/tls/key.pem
 	@ws_us path /ws/us /ws/us/*
 	handle @ws_us {
 		reverse_proxy 127.0.0.1:21000
@@ -27,6 +32,10 @@
 	@ws_us6 path /ws/us6 /ws/us6/*
 	handle @ws_us6 {
 		reverse_proxy 127.0.0.1:24004
+	}
+	@ws_sg path /ws/sg /ws/sg/*
+	handle @ws_sg {
+		reverse_proxy 127.0.0.1:{$SG_PORT:25000}
 	}
 	handle /health {
 		respond "ok" 200
