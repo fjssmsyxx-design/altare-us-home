@@ -17,6 +17,7 @@ import html
 import io
 import json
 import os
+import signal
 import re
 import secrets
 import socket
@@ -562,6 +563,51 @@ def build_mihomo(selected, config, countries=None, stage="active"):
         "rules": ["MATCH,DIRECT"],
     }
     return doc, meta
+
+
+def restart_mihomo_for_reload(reason):
+    """Ask the start.sh supervisor to restart Mihomo on the new config.
+
+    Returns True once the controller answers again after the restart.
+    """
+    pid_path = DATA / "mihomo.pid"
+    flag_path = DATA / "mihomo.restart"
+    try:
+        pid = int(pid_path.read_text().strip())
+    except Exception as e:
+        print("mihomo restart skipped (no pid file; supervisor not in use):", e, flush=True)
+        return False
+    try:
+        flag_path.write_text(str(int(time.time())))
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    except Exception as e:
+        print("mihomo restart failed:", e, flush=True)
+        try:
+            flag_path.unlink()
+        except Exception:
+            pass
+        return False
+    print("note: requested mihomo restart after failed controller reload:", str(reason)[:200], flush=True)
+    deadline = time.time() + 40
+    while time.time() < deadline:
+        time.sleep(1)
+        try:
+            new_pid = int(pid_path.read_text().strip())
+        except Exception:
+            continue
+        if new_pid == pid:
+            continue
+        try:
+            controller("/version", timeout=5)
+            print("note: mihomo restarted and controller is responding", flush=True)
+            return True
+        except Exception:
+            continue
+    print("mihomo restart did not bring the controller back within 40s", flush=True)
+    return False
+
 
 
 def controller(path, method="GET", payload=None, timeout=15):
@@ -1218,6 +1264,12 @@ def refresh(reason="scheduled"):
                     time.sleep(2)
             if last_error:
                 print("controller reload deferred:", last_error, flush=True)
+                # start.sh supervises Mihomo: it restarts it on the new
+                # mihomo.yaml when the restart flag is present, and keeps
+                # the container alive. Without a restart the running core
+                # would keep the old config (initially REJECT-only).
+                if restart_mihomo_for_reload(last_error):
+                    last_error = None
             time.sleep(3)
 
         previous_doc = load_json(MIHOMO_PATH, None)
