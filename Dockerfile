@@ -4,12 +4,9 @@ ARG MIHOMO_VERSION=v1.19.36
 ARG CADDY_VERSION=2.11.9
 ARG TARGETARCH=amd64
 
-# Altare US residential node, based on the DockerFleet jiakuanyun Pool A build
-# (volunteer VPN Gate residential exits), single container:
+# Altare US residential node (volunteer VPN Gate residential exits), single container:
 # mihomo (userspace OpenVPN exits + VLESS+WS inbounds) + Caddy (plain HTTP on $PORT)
 # + manager.py (discovery, verification, subscriptions). Pool B is disabled.
-# Also serves /ws/sg: Singapore residential exit through the VPN Gate volunteer
-# SSTP relay 118.200.133.91 (userspace SSTP/PPP, no TUN/root), fail closed.
 RUN apk add --no-cache ca-certificates curl gzip tar python3 tzdata openssl \
  && mkdir -p /app \
  && curl -fsSL -o /tmp/mihomo.gz "https://github.com/MetaCubeX/mihomo/releases/download/${MIHOMO_VERSION}/mihomo-linux-${TARGETARCH}-${MIHOMO_VERSION}.gz" \
@@ -21,9 +18,9 @@ RUN apk add --no-cache ca-certificates curl gzip tar python3 tzdata openssl \
  && /app/mihomo -v && /app/caddy version && python3 --version
 
 WORKDIR /app
-COPY manager.py Caddyfile start.sh sg_gateway.py probe_vpngate_sstp.py /app/
-RUN chmod 755 /app/start.sh && sed -i 's/\r$//' /app/start.sh /app/Caddyfile \
- && python3 -m py_compile /app/manager.py /app/sg_gateway.py /app/probe_vpngate_sstp.py
+COPY manager.py Caddyfile start.sh /app/
+RUN chmod 755 /app/start.sh && sed -i 's/$//' /app/start.sh /app/Caddyfile \
+ && python3 -m py_compile /app/manager.py
 
 ENV PORT=8080 \
     DATA_DIR=/tmp/jiakuanyun \

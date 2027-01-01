@@ -49,7 +49,6 @@ CORE_HOST = "127.0.0.1"
 CADDY_ADMIN = "127.0.0.1:2019"
 MIHOMO_BIN = os.environ.get("MIHOMO_BIN", "/app/mihomo")
 WEB_PORT = 8081  # manager HTTP server, only reached through Caddy
-SG_PORT = int(os.environ.get("SG_PORT") or "25000")
 TLS_CERT = Path(os.environ.get("DATA_DIR", "/tmp/jiakuanyun")) / "tls" / "cert.pem"
 TLS_KEY = Path(os.environ.get("DATA_DIR", "/tmp/jiakuanyun")) / "tls" / "key.pem"
 COUNTRY_NAMES = {
@@ -155,13 +154,13 @@ def cfg():
     c["public_port"] = _as_int(c.get("public_port"), 80, 1, 65535)
     countries = c.get("countries")
     if not isinstance(countries, list) or not countries:
-        countries = ["JP", "KR", "US", "TH", "VN"]
+        countries = ["US"]
     seen = []
     for cc in countries:
         cc = str(cc).strip().upper()
         if len(cc) == 2 and cc.isalpha() and cc not in seen:
             seen.append(cc)
-    c["countries"] = seen[:15] or ["JP", "KR", "US", "TH", "VN"]
+    c["countries"] = seen[:15] or ["US"]
     c["per_country"] = _as_int(c.get("per_country"), 3, 1, 6)
     c["refresh_minutes"] = _as_int(c.get("refresh_minutes"), 45, 5, 10080)
     # Only mine countries the user picked. Auto-discovery of every
@@ -733,9 +732,6 @@ def caddy_text(config, countries):
     """
     routes = []
     for idx, cc in enumerate(countries):
-        if cc.upper() == "SG":
-            # /ws/sg is served by the Singapore SSTP gateway, not by Mihomo.
-            continue
         routes.append(f"""    @ws_{cc.lower()} path /ws/{cc.lower()} /ws/{cc.lower()}/*
     handle @ws_{cc.lower()} {{
         reverse_proxy 127.0.0.1:{21000 + idx}
@@ -744,12 +740,6 @@ def caddy_text(config, countries):
             routes.append(f"""    @ws_{cc.lower()}{k} path /ws/{cc.lower()}{k} /ws/{cc.lower()}{k}/*
     handle @ws_{cc.lower()}{k} {{
         reverse_proxy 127.0.0.1:{24000 + idx * 8 + (k - 2)}
-    }}""")
-    # Singapore residential exit: userspace SSTP gateway on 127.0.0.1:SG_PORT.
-    # The gateway itself refuses traffic unless the exit is verified SG residential.
-    routes.append(f"""    @ws_sg path /ws/sg /ws/sg/*
-    handle @ws_sg {{
-        reverse_proxy 127.0.0.1:{SG_PORT}
     }}""")
     body = "\n".join(routes) + f"""
     handle /health {{
@@ -1614,28 +1604,6 @@ def live_subscription_nodes(config):
     return apply(alive)
 
 
-def sg_exit_verified():
-    """True only if the local Singapore gateway currently reports a verified
-    Singapore exit (expected Singtel relay IP, country SG, hosting false,
-    Singtel ISP; IPPure isResidential is reported but not required)."""
-    if (os.environ.get("SG_EXIT_ENABLED") or "1").strip() == "0":
-        return False
-    try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{SG_PORT}/status", timeout=4) as r:
-            st = json.loads(r.read().decode("utf-8", "replace"))
-    except Exception:
-        return False
-    return bool(st.get("exit_verified") is True and st.get("exit_country") == "SG"
-                and st.get("exit_hosting") is False and st.get("exit_singtel") is True)
-
-
-def subscription_with_sg(config):
-    nodes = list(live_subscription_nodes(config))
-    if sg_exit_verified() and ("SG", "") not in nodes:
-        nodes.append(("SG", ""))
-    return nodes
-
-
 def vless_link(cc, config, suffix=""):
     q = {"encryption": "none", "type": "ws", "path": f"/ws/{cc.lower()}{suffix}"}
     if config["public_scheme"] == "https":
@@ -1675,7 +1643,7 @@ def cf_vless_link(config, node):
 def clash_yaml(config):
     lines = ["mixed-port: 7890", "allow-lan: false", "mode: rule", "proxies:"]
     names = []
-    for cc, suffix in subscription_with_sg(config):
+    for cc, suffix in live_subscription_nodes(config):
         name = node_name(cc, suffix); names.append(name)
         lines += [f"  - name: {json.dumps(name, ensure_ascii=False)}", "    type: vless",
                   f"    server: {config['public_host']}", f"    port: {config['public_port']}",
@@ -1957,7 +1925,7 @@ class Handler(BaseHTTPRequestHandler):
                                   content_type="application/json")
         if path == "/sub/" + config["sub_token"]:
             links = [vless_link(cc, config, suffix)
-                     for cc, suffix in subscription_with_sg(config)]
+                     for cc, suffix in live_subscription_nodes(config)]
             node = cf_node(config)
             if node:
                 links.append(cf_vless_link(config, node))
