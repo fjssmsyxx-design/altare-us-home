@@ -32,13 +32,17 @@ for v in UUID SUB_TOKEN PUBLIC_HOST; do
 done
 
 # manager writes config.json and the initial (REJECT-only) mihomo.yaml before serving.
+# mihomo.yaml left over from a previous run already exists at this point.
+# Wait for the manager to signal that it has aligned that file with the new
+# controller secret; otherwise Mihomo can start with the previous secret.
+rm -f "$DATA_DIR/manager.ready"
 python3 "$APP_DIR/manager.py" &
 MANAGER_PID=$!
 
 i=0
-while [ ! -f "$DATA_DIR/mihomo.yaml" ]; do
+while [ ! -f "$DATA_DIR/manager.ready" ] || [ ! -f "$DATA_DIR/mihomo.yaml" ]; do
   if ! kill -0 "$MANAGER_PID" 2>/dev/null; then
-    echo "error: manager exited before writing mihomo.yaml"
+    echo "error: manager exited before preparing mihomo.yaml"
     wait "$MANAGER_PID"
     exit 1
   fi

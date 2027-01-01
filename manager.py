@@ -2133,6 +2133,19 @@ def main():
         sync_caddy(cfg(), effective_countries(cfg(), state))
     except Exception as e:
         print("initial caddy sync deferred:", e, flush=True)
+    # Failed checks recorded before a restart may be stale (for example,
+    # recorded while the controller rejected reloads). Recheck them on start;
+    # every line still has to pass live verification before being published.
+    try:
+        startup_cache = load_verify_cache()
+        kept = {k: v for k, v in startup_cache.items()
+                if not isinstance(v, dict) or v.get("ok")}
+        if len(kept) != len(startup_cache):
+            save_json(VERIFY_CACHE_PATH, kept)
+            print(f"note: cleared {len(startup_cache) - len(kept)} failed verification cache entries on startup", flush=True)
+    except Exception as e:
+        print("startup verification cache cleanup failed:", e, flush=True)
+    (DATA / "manager.ready").write_text("ready\n", encoding="utf-8")
     threading.Thread(target=scheduler, daemon=True).start()
     print(f"manager listening on 127.0.0.1:{WEB_PORT}", flush=True)
     ThreadingHTTPServer(("127.0.0.1", WEB_PORT), Handler).serve_forever()
